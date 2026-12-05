@@ -12,6 +12,23 @@ vengono svuotate. Ogni errore diventa un messaggio in italiano che spiega cosa c
 from __future__ import annotations
 
 
+import re
+
+
+def normalizza_chiave_privata(chiave):
+    """Rimette in ordine una chiave PEM incollata male nei Secrets: "\\n" scritti come testo, righe unite da spazi,
+    virgolette in piu', rientri, a capo di Windows. Se non riconosce una chiave la lascia com'e'."""
+    if not isinstance(chiave, str):
+        return chiave
+    s = chiave.strip().strip("\"'").replace("\\\\n", "\n").replace("\\n", "\n").replace("\r", "")
+    m = re.search(r"-----BEGIN ([A-Z ]+)-----(.*?)-----END \1-----", s, re.S)
+    if not m:
+        return chiave
+    corpo = re.sub(r"[^A-Za-z0-9+/=]", "", m.group(2))            # tolgo spazi, a capo e rientri: resta solo il contenuto
+    righe = [corpo[i:i + 64] for i in range(0, len(corpo), 64)]
+    return f"-----BEGIN {m.group(1)}-----\n" + "\n".join(righe) + f"\n-----END {m.group(1)}-----\n"
+
+
 class ErroreFoglio(Exception):
     """Problema con il foglio Google: il testo e' pensato per essere mostrato all'utente."""
 
@@ -33,7 +50,10 @@ def _cella(v):
 def _spiega(e: Exception, cosa: str) -> ErroreFoglio:
     t = f"{type(e).__name__}: {e}"
     low = t.lower()
-    if "403" in t or "permission" in low or "forbidden" in low:
+    if "pem" in low or "malformedframing" in low or "private key" in low:
+        aiuto = ("La chiave privata (private_key) nei Secrets è rovinata. Aprila di nuovo dal file JSON dell'account di servizio "
+                 "e copia tutto il valore di \"private_key\" (da -----BEGIN fino a -----END) dentro le virgolette, su una sola riga.")
+    elif "403" in t or "permission" in low or "forbidden" in low:
         aiuto = "Il foglio non è condiviso come Editor con l'indirizzo client_email dell'account di servizio (o l'API Google Sheets non è abilitata)."
     elif "404" in t or "not found" in low or "notfound" in low:
         aiuto = "Foglio non trovato: controlla l'indirizzo in 'spreadsheet' nei secrets."
@@ -65,6 +85,7 @@ class Fogli:
         if not cfg.get("client_email") or not cfg.get("private_key"):
             raise ErroreFoglio("Nei secrets, sotto [connections.gsheets], mancano client_email e/o private_key "
                                "(copiali dal file JSON dell'account di servizio).")
+        cfg["private_key"] = normalizza_chiave_privata(cfg["private_key"])
         try:
             import gspread
         except ImportError:
